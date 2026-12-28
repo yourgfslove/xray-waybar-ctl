@@ -86,6 +86,14 @@ func loadAll() (*loadCtx, error) {
 	if state == nil {
 		state = &store.State{}
 	}
+	if !cfg.XHTTPFailover {
+		for i := range cache.Servers {
+			cache.Servers[i].XHTTPAlternates = nil
+		}
+		if state.Active != nil {
+			state.Active.XHTTPAlternates = nil
+		}
+	}
 	return &loadCtx{cfg: cfg, cache: cache, state: state}, nil
 }
 
@@ -110,7 +118,7 @@ func ensureFreshCache(ctx context.Context, lc *loadCtx, force bool) error {
 	if err != nil {
 		// keep the stale cache if we have one — partial connectivity
 		// shouldn't break a `connect` that worked yesterday.
-		if len(lc.cache.Servers) > 0 {
+		if !force && lc.cache.SourceURL == lc.cfg.SubscriptionURL && len(lc.cache.Servers) > 0 {
 			fmt.Fprintf(os.Stderr, "warn: subscription fetch failed, using stale cache: %v\n", err)
 			return nil
 		}
@@ -118,10 +126,28 @@ func ensureFreshCache(ctx context.Context, lc *loadCtx, force bool) error {
 	}
 	servers, errs := subscription.Parse(body)
 	if len(servers) == 0 {
-		return fmt.Errorf("subscription returned no usable servers: %v", errs)
+		return fmt.Errorf("subscription returned no usable servers (%d parse errors)", len(errs))
 	}
-	for _, e := range errs {
-		fmt.Fprintln(os.Stderr, "warn:", e)
+	if len(errs) != 0 {
+		fmt.Fprintf(os.Stderr, "warn: skipped %d invalid subscription entries\n", len(errs))
+	}
+	if lc.cfg.XHTTPFailover && strings.HasPrefix(lc.cfg.SubscriptionURL, "https://") {
+		for _, s := range servers {
+			if s.Protocol != "vless" || s.Network != "xhttp" || s.Security != "reality" {
+				continue
+			}
+			var previous []server.Server
+			if lc.cache.SourceURL == lc.cfg.SubscriptionURL {
+				previous = lc.cache.Servers
+			}
+			profiles, err := subscription.FetchProfiles(ctx, lc.cfg.SubscriptionURL, hwid)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "warn: optional XHTTP profiles unavailable (%v), checking cached routes\n", err)
+			}
+			n := xrayconfig.AttachXHTTP(servers, profiles, previous)
+			fmt.Fprintf(os.Stderr, "XHTTP profiles with alternate routes: %d\n", n)
+			break
+		}
 	}
 	lc.cache = &store.Cache{
 		FetchedAt: time.Now(),
@@ -185,9 +211,27 @@ func launch(ctx context.Context, lc *loadCtx, s server.Server, resetFailures boo
 	// otherwise xray's own DNS queries loop back through SOCKS5.
 	rules := opts.Rules
 
+	var extraEnv []string
+	if lc.cfg.Geo.Dir != "" {
+		extraEnv = append(extraEnv, "XRAY_LOCATION_ASSET="+lc.cfg.Geo.Dir)
+	}
 	raw, err := xrayconfig.Generate(s, opts)
+	if err == nil {
+		err = process.CheckConfig(ctx, lc.cfg.XrayBin, raw, extraEnv)
+	}
 	if err != nil {
-		return err
+		if len(s.XHTTPAlternates) == 0 || ctx.Err() != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, "warn: XHTTP group rejected, validating the original link")
+		s.XHTTPAlternates = nil
+		raw, err = xrayconfig.Generate(s, opts)
+		if err != nil {
+			return err
+		}
+		if err := process.CheckConfig(ctx, lc.cfg.XrayBin, raw, extraEnv); err != nil {
+			return err
+		}
 	}
 	if err := writeFileAtomic(lc.cfg.XrayConfig, raw, 0o600); err != nil {
 		return err
@@ -202,10 +246,6 @@ func launch(ctx context.Context, lc *loadCtx, s server.Server, resetFailures boo
 	// and the leak compounds.
 	if n := process.KillStraysByConfig(lc.cfg.XrayConfig, lc.cfg.PIDFile); n > 0 {
 		fmt.Fprintf(os.Stderr, "launch: killed %d stray xray instance(s)\n", n)
-	}
-	var extraEnv []string
-	if lc.cfg.Geo.Dir != "" {
-		extraEnv = append(extraEnv, "XRAY_LOCATION_ASSET="+lc.cfg.Geo.Dir)
 	}
 	_, err = process.Start(ctx, process.StartOptions{
 		BinPath:      lc.cfg.XrayBin,

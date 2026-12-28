@@ -40,8 +40,8 @@ func TestXHTTPSubscriptionToConfig(t *testing.T) {
 	}{
 		{"vless-tls", "vless://" + uuid + "@vpn.example.com:443?type=xhttp&security=tls&sni=vpn.example.com" + query, "tls", "/vpn", "cdn.example.com", "stream-up", extra},
 		{"vless-reality", "vless://" + uuid + "@vpn.example.com:443?type=xhttp&security=reality&sni=vpn.example.com&pbk=J_c2B4hmAaiRlwyCjrJgU7DntDiBmULe1FrMbN1uNE0&sid=deadbeef&fp=chrome" + query, "reality", "/vpn", "cdn.example.com", "stream-up", extra},
-		{"splithttp-defaults", "vless://" + uuid + "@vpn.example.com:80?type=splithttp", "", "/", "", "auto", ""},
-		{"packet-up", "vless://" + uuid + "@vpn.example.com:80?type=xhttp&mode=packet-up", "", "/", "", "packet-up", ""},
+		{"splithttp-defaults", "vless://" + uuid + "@127.0.0.1:80?type=splithttp", "", "/", "", "auto", ""},
+		{"packet-up", "vless://" + uuid + "@127.0.0.1:80?type=xhttp&mode=packet-up", "", "/", "", "packet-up", ""},
 		{"stream-one", "vless://" + uuid + "@vpn.example.com:443?type=xhttp&security=tls&mode=stream-one", "tls", "/", "", "stream-one", ""},
 		{"trojan", "trojan://password@vpn.example.com:443?type=xhttp&sni=vpn.example.com" + query, "tls", "/vpn", "cdn.example.com", "stream-up", extra},
 		{"vmess-object", vmess(json.RawMessage(extra)), "tls", "/vpn", "cdn.example.com", "stream-up", extra},

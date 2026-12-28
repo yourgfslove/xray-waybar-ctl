@@ -3,6 +3,9 @@
 
 subscription_url: "https://example.com/s/your-token"
 subscription_update_interval: 3600   # секунды; через сколько считать кэш устаревшим
+# Для подписок Remnawave с дополнительным JSON-профилем по тому же HTTPS URL.
+# Включи и выполни xray-waybar-ctl update, чтобы получить резервные каналы.
+xhttp_failover: false
 
 test_url: "http://www.gstatic.com/generate_204"
 test_timeout: 6000        # ms — таймаут одного теста (WS/gRPC handshake + TLS до EU/RU обычно укладывается в 4-5с, 3с слишком впритык)

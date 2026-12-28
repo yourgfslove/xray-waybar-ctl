@@ -57,9 +57,12 @@ func TestGenerate_VLESSReality(t *testing.T) {
 		}
 	}
 	settings := proxy["settings"].(map[string]any)
-	user := settings["vnext"].([]any)[0].(map[string]any)["users"].([]any)[0].(map[string]any)
-	if user["flow"] != "xtls-rprx-vision" {
-		t.Errorf("flow: %v", user["flow"])
+	if _, old := settings["vnext"]; old {
+		t.Fatal("legacy VLESS settings.vnext")
+	}
+	if settings["address"] != s.Address || settings["port"] != float64(s.Port) ||
+		settings["id"] != s.UUID || settings["encryption"] != "none" || settings["flow"] != s.Flow {
+		t.Fatal("invalid flat VLESS settings")
 	}
 }
 
@@ -91,8 +94,8 @@ func TestGenerate_RejectsRealityWithoutPubkey(t *testing.T) {
 	s := server.Server{
 		Protocol: "vless",
 		Address:  "host", Port: 1,
-		UUID:     "u",
-		Network:  "tcp", Security: "reality",
+		UUID:    "u",
+		Network: "tcp", Security: "reality",
 	}
 	if _, err := Generate(s, Options{SocksPort: 1080}); err == nil {
 		t.Fatal("expected error for reality without publicKey")

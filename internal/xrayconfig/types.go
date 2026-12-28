@@ -31,11 +31,28 @@ type Sniffing struct {
 type Routing struct {
 	DomainStrategy string        `json:"domainStrategy,omitempty"`
 	Rules          []RoutingRule `json:"rules"`
+	Balancers      []Balancer    `json:"balancers,omitempty"`
+}
+
+type Balancer struct {
+	Tag         string            `json:"tag"`
+	Selector    []string          `json:"selector"`
+	Strategy    map[string]string `json:"strategy"`
+	FallbackTag string            `json:"fallbackTag"`
+}
+
+type Observatory struct {
+	SubjectSelector   []string `json:"subjectSelector"`
+	ProbeURL          string   `json:"probeUrl"`
+	ProbeInterval     string   `json:"probeInterval"`
+	EnableConcurrency bool     `json:"enableConcurrency"`
 }
 
 type RoutingRule struct {
 	Type        string   `json:"type,omitempty"`
-	OutboundTag string   `json:"outboundTag"`
+	OutboundTag string   `json:"outboundTag,omitempty"`
+	BalancerTag string   `json:"balancerTag,omitempty"`
+	InboundTag  []string `json:"inboundTag,omitempty"`
 	IP          []string `json:"ip,omitempty"`
 	Domain      []string `json:"domain,omitempty"`
 	Network     string   `json:"network,omitempty"`
@@ -81,10 +98,11 @@ type Sockopt struct {
 }
 
 type TLSSettings struct {
-	ServerName    string   `json:"serverName,omitempty"`
-	Fingerprint   string   `json:"fingerprint,omitempty"`
-	ALPN          []string `json:"alpn,omitempty"`
-	AllowInsecure bool     `json:"allowInsecure,omitempty"`
+	ServerName              string   `json:"serverName,omitempty"`
+	Fingerprint             string   `json:"fingerprint,omitempty"`
+	ALPN                    []string `json:"alpn,omitempty"`
+	AllowInsecure           bool     `json:"allowInsecure,omitempty"`
+	EnableSessionResumption bool     `json:"enableSessionResumption,omitempty"`
 }
 
 type RealitySettings struct {
@@ -118,16 +136,8 @@ type XHTTPSettings struct {
 // VLESS
 
 type vlessSettings struct {
-	Vnext []vlessVnext `json:"vnext"`
-}
-
-type vlessVnext struct {
-	Address string      `json:"address"`
-	Port    int         `json:"port"`
-	Users   []vlessUser `json:"users"`
-}
-
-type vlessUser struct {
+	Address    string `json:"address"`
+	Port       int    `json:"port"`
 	ID         string `json:"id"`
 	Encryption string `json:"encryption"`
 	Flow       string `json:"flow,omitempty"`
@@ -136,16 +146,8 @@ type vlessUser struct {
 // VMess
 
 type vmessSettings struct {
-	Vnext []vmessVnext `json:"vnext"`
-}
-
-type vmessVnext struct {
-	Address string      `json:"address"`
-	Port    int         `json:"port"`
-	Users   []vmessUser `json:"users"`
-}
-
-type vmessUser struct {
+	Address  string `json:"address"`
+	Port     int    `json:"port"`
 	ID       string `json:"id"`
 	AlterID  int    `json:"alterId"`
 	Security string `json:"security,omitempty"`
@@ -154,10 +156,6 @@ type vmessUser struct {
 // Trojan
 
 type trojanSettings struct {
-	Servers []trojanServer `json:"servers"`
-}
-
-type trojanServer struct {
 	Address  string `json:"address"`
 	Port     int    `json:"port"`
 	Password string `json:"password"`

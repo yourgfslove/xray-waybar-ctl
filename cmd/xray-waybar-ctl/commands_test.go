@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -13,6 +16,54 @@ import (
 	"github.com/yourgfslove/xray-waybar-ctl/internal/store"
 	"github.com/yourgfslove/xray-waybar-ctl/internal/tester"
 )
+
+func TestSystemWideProbesUseLiveMark(t *testing.T) {
+	cfg := &appconfig.Config{XrayPort: 1080}
+	if opts := testOptions(cfg); opts.SOMark != 0 || opts.StartPort == cfg.XrayPort {
+		t.Fatal("invalid standalone test settings")
+	}
+	cfg.SystemWide = true
+	if opts := testOptions(cfg); opts.SOMark != xraySOMark {
+		t.Fatal("test traffic would be routed through the current tunnel")
+	}
+}
+
+func TestRejectInvalidConfigBeforeReplacingLiveFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "live.json")
+	if err := os.WriteFile(path, []byte("live"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	lc := &loadCtx{cfg: &appconfig.Config{XrayBin: "/bin/false", XrayConfig: path, XrayPort: 1080}, state: &store.State{}}
+	s := server.Server{Protocol: "vless", UUID: "id", Address: "example.com", Port: 443}
+	if err := launch(t.Context(), lc, s, true); err == nil {
+		t.Fatal("accepted rejected config")
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "live" {
+		t.Fatal("live config changed after failed validation")
+	}
+}
+
+func TestFetchFailureOnlyReusesSameSourceOnConnect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	lc := &loadCtx{
+		cfg:   &appconfig.Config{SubscriptionURL: srv.URL, HWIDFile: filepath.Join(t.TempDir(), "hwid"), SubscriptionUpdateInterval: time.Hour},
+		cache: &store.Cache{SourceURL: srv.URL, Servers: []server.Server{{Name: "old"}}},
+	}
+	if err := ensureFreshCache(t.Context(), lc, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureFreshCache(t.Context(), lc, true); err == nil {
+		t.Fatal("update incorrectly reported success")
+	}
+	lc.cache.SourceURL = srv.URL + "/previous"
+	if err := ensureFreshCache(t.Context(), lc, false); err == nil {
+		t.Fatal("reused an unrelated subscription")
+	}
+}
 
 func TestPingDoesNotReviveFailedURLTest(t *testing.T) {
 	lc := &loadCtx{

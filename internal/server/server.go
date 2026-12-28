@@ -25,10 +25,11 @@ type Server struct {
 	Network  string `json:"network"`
 	Security string `json:"security"`
 
-	SNI           string   `json:"sni,omitempty"`
-	Fingerprint   string   `json:"fingerprint,omitempty"`
-	ALPN          []string `json:"alpn,omitempty"`
-	AllowInsecure bool     `json:"allow_insecure,omitempty"`
+	SNI                     string   `json:"sni,omitempty"`
+	Fingerprint             string   `json:"fingerprint,omitempty"`
+	ALPN                    []string `json:"alpn,omitempty"`
+	AllowInsecure           bool     `json:"allow_insecure,omitempty"`
+	EnableSessionResumption bool     `json:"enable_session_resumption,omitempty"`
 
 	// REALITY
 	PublicKey string `json:"public_key,omitempty"`
@@ -44,6 +45,9 @@ type Server struct {
 	// Preserve arbitrary Xray extra options, including nested downloadSettings,
 	// without converting JSON numbers to float64 during subscription parsing.
 	XHTTPExtra map[string]json.RawMessage `json:"xhttp_extra,omitempty"`
+	// Alternative paths to the same VLESS profile. Only the top-level
+	// entry has a display name, a URI, and a list of alternatives.
+	XHTTPAlternates []Server `json:"xhttp_alternates,omitempty"`
 
 	Raw string `json:"raw"`
 }

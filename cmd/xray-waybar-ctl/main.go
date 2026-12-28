@@ -40,12 +40,12 @@ Connection:
   connect           Test, pick the best server and launch xray
   disconnect        Stop xray
   toggle            connect if stopped, disconnect if running
-  reconnect         disconnect + connect
+  reconnect         Re-test and switch when a working server is found
 
 Servers:
   update            Re-fetch the subscription into the local cache
   list              Show cached servers
-  test              URL-test every cached server, print latency table
+  test [name]       URL-test all servers or one server without stopping TUN
   ping              TCP-only liveness check (cheap; used by systemd timer)
   watchdog [--loop D]  Detect a dead/stuck xray and auto-reconnect. Also owns
                        suspend/resume: subscribes to logind PrepareForSleep
@@ -115,7 +115,10 @@ func run(ctx context.Context, args []string) error {
 	case "list":
 		return cmdList(ctx)
 	case "test":
-		return cmdTest(ctx)
+		if len(args) > 1 {
+			return errUsage
+		}
+		return cmdTest(ctx, args)
 	case "ping":
 		return cmdPing(ctx)
 	case "watchdog":

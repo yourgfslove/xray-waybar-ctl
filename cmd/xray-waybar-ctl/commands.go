@@ -15,6 +15,7 @@ import (
 	"github.com/yourgfslove/xray-waybar-ctl/internal/geo"
 	"github.com/yourgfslove/xray-waybar-ctl/internal/pinger"
 	"github.com/yourgfslove/xray-waybar-ctl/internal/process"
+	"github.com/yourgfslove/xray-waybar-ctl/internal/server"
 	"github.com/yourgfslove/xray-waybar-ctl/internal/store"
 	"github.com/yourgfslove/xray-waybar-ctl/internal/sysmode"
 	"github.com/yourgfslove/xray-waybar-ctl/internal/tester"
@@ -105,29 +106,8 @@ func cmdConnect(ctx context.Context) error {
 		return errNoServers
 	}
 
-	// If a previous session left the tunnel and xray running, tear
-	// them down before testing — otherwise the temp xray instances
-	// the tester spawns get their traffic looped back into tun0 and
-	// every server appears dead.
-	if lc.cfg.SystemWide {
-		if err := sysmode.Stop(ctx); err != nil {
-			fmt.Fprintf(os.Stderr, "warn: stop tunnel before test: %v\n", err)
-		}
-	}
-	if running, _ := process.IsRunning(lc.cfg.PIDFile); running {
-		if err := process.Stop(lc.cfg.PIDFile, 3*time.Second); err != nil {
-			fmt.Fprintf(os.Stderr, "warn: stop xray before test: %v\n", err)
-		}
-	}
-
 	fmt.Fprintf(os.Stderr, "testing %d servers…\n", len(lc.cache.Servers))
-	results := tester.Test(ctx, lc.cache.Servers, tester.Options{
-		XrayBin:     lc.cfg.XrayBin,
-		TestURL:     lc.cfg.TestURL,
-		Timeout:     lc.cfg.TestTimeout(),
-		Concurrency: lc.cfg.TestConcurrency,
-		StartPort:   lc.cfg.XrayPort + 100, // avoid clashing with the live xray
-	})
+	results := tester.Test(ctx, lc.cache.Servers, testOptions(lc.cfg))
 	saveResults(lc, results)
 
 	var pickIdx int = -1
@@ -194,9 +174,6 @@ func cmdToggle(ctx context.Context) error {
 }
 
 func cmdReconnect(ctx context.Context) error {
-	if err := cmdDisconnect(ctx); err != nil {
-		return err
-	}
 	return cmdConnect(ctx)
 }
 
@@ -208,7 +185,7 @@ func cmdUpdate(ctx context.Context) error {
 	if err := ensureFreshCache(ctx, lc, true); err != nil {
 		return err
 	}
-	fmt.Printf("cached %d servers from %s\n", len(lc.cache.Servers), lc.cfg.SubscriptionURL)
+	fmt.Printf("cached %d servers\n", len(lc.cache.Servers))
 	return nil
 }
 
@@ -221,7 +198,7 @@ func cmdList(_ context.Context) error {
 		return errNoServers
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(w, "#\tNAME\tPROTOCOL\tADDR\tSECURITY\tLATENCY\tSTATUS")
+	fmt.Fprintln(w, "#\tNAME\tPROTOCOL\tNETWORK\tPATHS\tADDR\tSECURITY\tLATENCY\tSTATUS")
 	for i, s := range lc.cache.Servers {
 		latency := "—"
 		status := ""
@@ -235,15 +212,27 @@ func cmdList(_ context.Context) error {
 		if lc.state.Active != nil && lc.state.Active.Name == s.Name {
 			status = "*active"
 		}
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			i, s.DisplayName(), s.Protocol, s.Endpoint(), s.Security, latency, status)
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n",
+			i, s.DisplayName(), s.Protocol, s.Network, 1+len(s.XHTTPAlternates), s.Endpoint(), s.Security, latency, status)
 	}
 	return w.Flush()
 }
 
-func cmdTest(ctx context.Context) error {
-	// Testing temporarily changes TUN state. Keep watchdog and user-driven
-	// connection changes from racing the test and its saved results.
+// Mark test sockets just like the live instance. This keeps the current
+// tunnel running during a test and if every candidate fails.
+func testOptions(cfg *appconfig.Config) tester.Options {
+	opts := tester.Options{
+		XrayBin: cfg.XrayBin, TestURL: cfg.TestURL, Timeout: cfg.TestTimeout(),
+		Concurrency: cfg.TestConcurrency, StartPort: cfg.XrayPort + 100,
+	}
+	if cfg.SystemWide {
+		opts.SOMark = xraySOMark
+	}
+	return opts
+}
+
+func cmdTest(ctx context.Context, args []string) error {
+	// Serialize changes to saved results with watchdog and user actions.
 	lock, err := acquireUserLock()
 	if err != nil {
 		return err
@@ -260,34 +249,19 @@ func cmdTest(ctx context.Context) error {
 	if len(lc.cache.Servers) == 0 {
 		return errNoServers
 	}
-	// Tear down TUN before testing: the test xray instances dial
-	// upstream servers as plain net traffic from this process. With
-	// TUN up and SOMark on the main xray only, the test connections
-	// fall through to tun0 → tun2socks → socks-in → main xray → ...
-	// which floods ephemeral ports and falsifies the measurement
-	// (we'd be timing main xray's proxy outbound, not the test
-	// server). Same precaution cmdConnect takes.
-	tunWasUp := false
-	if lc.cfg.SystemWide {
-		if state, _ := sysmode.Status(ctx); state == sysmode.StateActive {
-			tunWasUp = true
+	if len(args) == 1 {
+		s, _, err := findServer(lc.cache, args[0])
+		if err != nil {
+			return err
 		}
-		if err := sysmode.Stop(ctx); err != nil {
-			fmt.Fprintf(os.Stderr, "warn: stop tunnel before test: %v\n", err)
+		r := tester.Test(ctx, []server.Server{s}, testOptions(lc.cfg))[0]
+		if !r.Alive {
+			return fmt.Errorf("URL test failed: %w", r.Error)
 		}
+		fmt.Printf("%s/%s · %d paths · %d ms\n", s.Protocol, s.Network, 1+len(s.XHTTPAlternates), r.Latency.Milliseconds())
+		return nil
 	}
-	results := tester.Test(ctx, lc.cache.Servers, tester.Options{
-		XrayBin:     lc.cfg.XrayBin,
-		TestURL:     lc.cfg.TestURL,
-		Timeout:     lc.cfg.TestTimeout(),
-		Concurrency: lc.cfg.TestConcurrency,
-		StartPort:   lc.cfg.XrayPort + 100,
-	})
-	if tunWasUp {
-		if err := sysmode.Start(ctx); err != nil {
-			fmt.Fprintf(os.Stderr, "warn: restart tunnel after test: %v\n", err)
-		}
-	}
+	results := tester.Test(ctx, lc.cache.Servers, testOptions(lc.cfg))
 	saveResults(lc, results)
 
 	tester.SortByLatency(results)

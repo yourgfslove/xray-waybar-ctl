@@ -39,6 +39,7 @@ type Options struct {
 	TestURL     string
 	Timeout     time.Duration
 	Concurrency int
+	SOMark      int
 	// StartPort is the first port used. Each parallel test uses one
 	// port from [StartPort, StartPort+Concurrency).
 	StartPort int
@@ -82,6 +83,7 @@ func testOne(ctx context.Context, s server.Server, port int, opts Options) Resul
 	cfgBytes, err := xrayconfig.Generate(s, xrayconfig.Options{
 		SocksPort: port,
 		LogLevel:  "error",
+		SOMark:    opts.SOMark,
 	})
 	if err != nil {
 		res.Error = fmt.Errorf("generate config: %w", err)
@@ -123,6 +125,17 @@ func testOne(ctx context.Context, s server.Server, port int, opts Options) Resul
 	}
 
 	latency, err := probe(ctx, opts.TestURL, port, opts.Timeout)
+	// During the first probe Xray may still be using the startup fallback.
+	// Retry after the concurrent observer has had time to find another route.
+	if err != nil && len(s.XHTTPAlternates) > 0 && ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			res.Error = ctx.Err()
+			return res
+		case <-time.After(500 * time.Millisecond):
+		}
+		latency, err = probe(ctx, opts.TestURL, port, opts.Timeout)
+	}
 	if err != nil {
 		res.Error = err
 		return res
@@ -239,4 +252,3 @@ func sortStable(rs []Result, less func(a, b Result) bool) {
 		}
 	}
 }
-

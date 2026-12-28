@@ -75,7 +75,15 @@ func TestXHTTPTunnel(t *testing.T) {
 					"settings":       map[string]any{"clients": []any{map[string]any{"id": uuid}}, "decryption": "none"},
 					"streamSettings": stream,
 				}},
-				"outbounds": []any{map[string]any{"protocol": "freedom"}},
+				// Xray's server defaults block loopback. Permit only this test target.
+				"outbounds": []any{map[string]any{
+					"protocol": "freedom", "settings": map[string]any{
+						"firewall": []any{map[string]any{
+							"action": "allow", "network": "tcp", "ip": []string{"127.0.0.1"},
+							"port": target.Listener.Addr().(*net.TCPAddr).Port,
+						}},
+					},
+				}},
 			}
 			raw, err := json.Marshal(cfg)
 			if err != nil {

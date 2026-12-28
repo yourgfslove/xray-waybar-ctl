@@ -90,7 +90,11 @@ type ConnectedOptions struct {
 func Connected(s server.Server, opt ConnectedOptions) Status {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Server: %s\n", s.DisplayName())
-	fmt.Fprintf(&b, "Endpoint: %s\n", s.Endpoint())
+	if len(s.XHTTPAlternates) == 0 {
+		fmt.Fprintf(&b, "Endpoint: %s\n", s.Endpoint())
+	} else {
+		fmt.Fprintf(&b, "XHTTP: %d paths · leastPing\n", 1+len(s.XHTTPAlternates))
+	}
 	fmt.Fprintf(&b, "Protocol: %s", s.Protocol)
 	if s.Security != "" && s.Security != "none" {
 		fmt.Fprintf(&b, " / %s", s.Security)

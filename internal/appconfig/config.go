@@ -21,6 +21,7 @@ type Config struct {
 	SubscriptionURL            string        `yaml:"subscription_url"`
 	SubscriptionUpdateInterval time.Duration `yaml:"-"` // derived from seconds
 	SubscriptionIntervalSec    int           `yaml:"subscription_update_interval"`
+	XHTTPFailover              bool          `yaml:"xhttp_failover"`
 
 	TestURL         string `yaml:"test_url"`
 	TestTimeoutMS   int    `yaml:"test_timeout"`

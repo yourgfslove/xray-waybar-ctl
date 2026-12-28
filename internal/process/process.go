@@ -5,6 +5,7 @@
 package process
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,21 @@ import (
 	"syscall"
 	"time"
 )
+
+// CheckConfig validates a candidate without touching the live config file
+// or closing the current SOCKS port. Don't print Xray's raw error: it can
+// include subscription credentials or server details.
+func CheckConfig(ctx context.Context, bin string, raw []byte, extraEnv []string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "run", "-test", "-format", "json", "-config", "stdin:")
+	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Stdin = bytes.NewReader(raw)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("xray config validation failed: %w", err)
+	}
+	return nil
+}
 
 // StartOptions configures a launch. All fields are required except APIPort.
 type StartOptions struct {
@@ -51,7 +67,7 @@ func Start(ctx context.Context, opts StartOptions) (int, error) {
 		return pid, fmt.Errorf("process: xray already running (pid %d)", pid)
 	}
 
-	logF, err := os.OpenFile(opts.LogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	logF, err := os.OpenFile(opts.LogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, fmt.Errorf("process: open log: %w", err)
 	}

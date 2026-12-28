@@ -64,11 +64,12 @@ func Generate(s server.Server, opts Options) ([]byte, error) {
 	rules, domainStrategy, dns := renderRouting(opts)
 
 	out := struct {
-		Log       LogCfg     `json:"log"`
-		DNS       *DNSCfg    `json:"dns,omitempty"`
-		Inbounds  []Inbound  `json:"inbounds"`
-		Outbounds []Outbound `json:"outbounds"`
-		Routing   Routing    `json:"routing"`
+		Log         LogCfg       `json:"log"`
+		DNS         *DNSCfg      `json:"dns,omitempty"`
+		Observatory *Observatory `json:"observatory,omitempty"`
+		Inbounds    []Inbound    `json:"inbounds"`
+		Outbounds   []Outbound   `json:"outbounds"`
+		Routing     Routing      `json:"routing"`
 	}{
 		Log: LogCfg{Loglevel: opts.LogLevel, Access: "none"},
 		DNS: dns,
@@ -91,7 +92,64 @@ func Generate(s server.Server, opts Options) ([]byte, error) {
 		},
 	}
 
+	if !opts.ForceAllDirect && s.Protocol == "vless" && s.Network == "xhttp" && len(s.XHTTPAlternates) > 0 {
+		alternates, err := alternateOutbounds(s, opts.SOMark)
+		if err != nil {
+			return nil, err
+		}
+		out.Outbounds = append(out.Outbounds, alternates...)
+		out.Observatory = balanceXHTTP(&out.Routing, alternates)
+	}
 	return json.MarshalIndent(out, "", "  ")
+}
+
+func alternateOutbounds(s server.Server, mark int) ([]Outbound, error) {
+	var out []Outbound
+	for i, alt := range s.XHTTPAlternates {
+		if alt.Protocol != "vless" || alt.Network != "xhttp" || alt.UUID != s.UUID ||
+			(alt.Security != "reality" && alt.Security != "tls") || alt.AllowInsecure {
+			return nil, fmt.Errorf("xrayconfig: invalid XHTTP alternate %d", i+1)
+		}
+		o, err := buildProxyOutbound(alt)
+		if err != nil {
+			return nil, err
+		}
+		o.Tag = fmt.Sprintf("proxy-%d", i+2)
+		if mark != 0 {
+			o.StreamSettings.Sockopt = &Sockopt{Mark: mark}
+		}
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+// Keep explicit block/direct rules ahead of the SOCKS catch-all. The
+// selector is a prefix and only matches the locally generated proxy tags.
+func balanceXHTTP(r *Routing, alternates []Outbound) *Observatory {
+	const tag = "xhttp"
+	fallback := "proxy"
+	for _, alt := range alternates {
+		if alt.StreamSettings.Security == "tls" {
+			fallback = alt.Tag
+		}
+	}
+	r.Balancers = []Balancer{{
+		Tag: tag, Selector: []string{"proxy"}, Strategy: map[string]string{"type": "leastPing"},
+		FallbackTag: fallback,
+	}}
+	for i := range r.Rules {
+		if r.Rules[i].OutboundTag == "proxy" {
+			r.Rules[i].OutboundTag = ""
+			r.Rules[i].BalancerTag = tag
+		}
+	}
+	r.Rules = append(r.Rules, RoutingRule{
+		Type: "field", InboundTag: []string{"socks-in"}, BalancerTag: tag,
+	})
+	return &Observatory{
+		SubjectSelector: []string{"proxy"}, ProbeURL: "https://www.gstatic.com/generate_204",
+		ProbeInterval: "30s", EnableConcurrency: true,
+	}
 }
 
 // renderRouting turns Options into the three pieces Generate plugs in:
@@ -204,15 +262,13 @@ func buildProxyOutbound(s server.Server) (Outbound, error) {
 		if s.UUID == "" {
 			return Outbound{}, fmt.Errorf("xrayconfig: vless: missing uuid")
 		}
-		raw, err := json.Marshal(vlessSettings{Vnext: []vlessVnext{{
-			Address: s.Address,
-			Port:    s.Port,
-			Users: []vlessUser{{
-				ID:         s.UUID,
-				Encryption: defaultStr(s.Encryption, "none"),
-				Flow:       s.Flow,
-			}},
-		}}})
+		raw, err := json.Marshal(vlessSettings{
+			Address:    s.Address,
+			Port:       s.Port,
+			ID:         s.UUID,
+			Encryption: defaultStr(s.Encryption, "none"),
+			Flow:       s.Flow,
+		})
 		if err != nil {
 			return Outbound{}, err
 		}
@@ -222,15 +278,13 @@ func buildProxyOutbound(s server.Server) (Outbound, error) {
 		if s.UUID == "" {
 			return Outbound{}, fmt.Errorf("xrayconfig: vmess: missing uuid")
 		}
-		raw, err := json.Marshal(vmessSettings{Vnext: []vmessVnext{{
-			Address: s.Address,
-			Port:    s.Port,
-			Users: []vmessUser{{
-				ID:       s.UUID,
-				AlterID:  s.AlterID,
-				Security: defaultStr(s.Encryption, "auto"),
-			}},
-		}}})
+		raw, err := json.Marshal(vmessSettings{
+			Address:  s.Address,
+			Port:     s.Port,
+			ID:       s.UUID,
+			AlterID:  s.AlterID,
+			Security: defaultStr(s.Encryption, "auto"),
+		})
 		if err != nil {
 			return Outbound{}, err
 		}
@@ -240,11 +294,11 @@ func buildProxyOutbound(s server.Server) (Outbound, error) {
 		if s.Password == "" {
 			return Outbound{}, fmt.Errorf("xrayconfig: trojan: missing password")
 		}
-		raw, err := json.Marshal(trojanSettings{Servers: []trojanServer{{
+		raw, err := json.Marshal(trojanSettings{
 			Address:  s.Address,
 			Port:     s.Port,
 			Password: s.Password,
-		}}})
+		})
 		if err != nil {
 			return Outbound{}, err
 		}
@@ -278,10 +332,11 @@ func buildStreamSettings(s server.Server) (*StreamSettings, error) {
 	switch ss.Security {
 	case "tls":
 		ss.TLSSettings = &TLSSettings{
-			ServerName:    s.SNI,
-			Fingerprint:   s.Fingerprint,
-			ALPN:          s.ALPN,
-			AllowInsecure: s.AllowInsecure,
+			ServerName:              s.SNI,
+			Fingerprint:             s.Fingerprint,
+			ALPN:                    s.ALPN,
+			AllowInsecure:           s.AllowInsecure,
+			EnableSessionResumption: s.EnableSessionResumption,
 		}
 	case "reality":
 		if s.PublicKey == "" {

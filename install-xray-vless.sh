@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Ubuntu Desktop amd64. Run as the login user, without sudo.
+# Ubuntu Desktop / Server amd64. Run as the login user, without sudo.
 set -Eeuo pipefail
 umask 077
 
-revision=4579f51828b8b8c3d5ce1af675a6cebcc7436429
+revision=4775fa1ea51559e0bd68643473c6f83e06d2ac87
 repo=https://github.com/yourgfslove/xray-waybar-ctl.git
 base=$HOME/.local/share/xray-waybar
 cfg=$HOME/.config/xray-waybar
@@ -25,16 +25,49 @@ say() {
 die() { printf 'Ошибка — %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
-Xray · VLESS / XHTTP · Ubuntu 24.04 и 24.10 amd64
+Xray · VLESS / XHTTP · Ubuntu amd64
 
   ./install-xray-vless.sh            Установка и выбор сервера
   ./install-xray-vless.sh --repair   Обновление клиента с сохранением подписки и сервера
   ./install-xray-vless.sh --check    Проверка действующего туннеля и HTTPS
 
+  ./install-xray-vless.sh --server             Закрепить один канал и включить Kill Switch
+  ./install-xray-vless.sh --server --check     Проверить серверный туннель и защиту
+  ./install-xray-vless.sh --server --enable    Включить тот же канал повторно
+  ./install-xray-vless.sh --server --disable   Остановить VPN и разрешить прямой выход
+
+Серверный режим работает без графической сессии. Порт SSH определяется
+из SSH_CONNECTION или XRAY_SSH_PORT (по умолчанию 22).
 Запускай от своего пользователя. Для новой установки понадобится sudo.
 HELP
 }
 
+server_tools=/usr/local/lib/xray-waybar-server
+server_unit=xray-waybar-server.service
+guard_unit=xray-waybar-guard.service
+if [[ ${1:-} == --server && $# == 2 ]]; then
+    [[ -d $server_tools ]] || die "Серверный режим ещё не установлен."
+    case $2 in
+        --check)
+            sudo "$server_tools/run" --check
+            say "VPN и Kill Switch работают" ;;
+        --enable)
+            if [[ -n ${SSH_CONNECTION:-} || -n ${XRAY_SSH_PORT:-} ]]; then
+                sudo "$server_tools/guard" refresh-ssh "${SSH_CONNECTION:-}" "${XRAY_SSH_PORT:-}"
+            fi
+            sudo systemctl enable "$guard_unit" "$server_unit"
+            sudo systemctl restart "$guard_unit"
+            sudo systemctl start "$server_unit"
+            say "Закреплённый канал подключён" ;;
+        --disable)
+            sudo systemctl disable --now "$server_unit"
+            sudo systemctl disable --now "$guard_unit"
+            sudo "$server_tools/guard" remove
+            say "VPN и Kill Switch выключены. Прямой выход разрешён." ;;
+        *) die "Справка — $0 --help" ;;
+    esac
+    exit 0
+fi
 (( $# <= 1 )) || die "Справка — $0 --help"
 case ${1:-} in
     --help|-h) usage; exit 0 ;;
@@ -46,6 +79,7 @@ case ${1:-} in
         "$base/run" --check || die "Проверь TUN, SOCKS и доступность HTTPS."
         say "TUN · SOCKS5 · HTTPS работают"
         exit 0 ;;
+    --server) mode=server ;;
     --repair) mode=repair ;;
     '') mode=install ;;
     *) die "Справка — $0 --help" ;;
@@ -53,12 +87,37 @@ esac
 (( EUID != 0 )) || die "Запусти без sudo."
 # shellcheck source=/dev/null
 source /etc/os-release
-[[ $ID == ubuntu && ( $VERSION_ID == 24.04 || $VERSION_ID == 24.10 ) &&
-   $(dpkg --print-architecture) == amd64 ]] || die "Нужна Ubuntu 24.04 / 24.10 amd64."
+[[ $ID == ubuntu && $(dpkg --print-architecture) == amd64 ]] || die "Нужна Ubuntu amd64."
 [[ -c /dev/net/tun ]] || die "Нет устройства /dev/net/tun."
-systemctl --user show-environment >/dev/null || die "Запусти из пользовательской сессии systemd."
-mkdir -p "$base" "$cfg" "$cache" "$units" "$HOME/.local/bin"
-chmod 700 "$base" "$cfg" "$cache"
+extra_packages=()
+if [[ $mode == server ]]; then
+    dpkg --compare-versions "$VERSION_ID" ge 24.04 || die "Нужна Ubuntu Server 24.04 или новее."
+    [[ -d /run/systemd/system ]] || die "Нужен systemd."
+    [[ ! -d $server_tools ]] || die "Канал уже закреплён. Используй --server --enable."
+    if systemctl is-active --quiet "$tun" || [[ -n $(ss -H -ltnu 'sport = :1080') ]]; then
+        die "Сначала отключи действующий туннель и освободи порт 1080."
+    fi
+    say "Серверный режим · один канал · блокировка прямого выхода, включая IPv6"
+    session=${SSH_CONNECTION:-}
+    ssh_port=${session##* }
+    say "Порт входящего SSH · ${ssh_port:-${XRAY_SSH_PORT:-22}}"
+    if [[ -n $ssh_port && -n ${XRAY_SSH_PORT:-} && $ssh_port != "$XRAY_SSH_PORT" ]]; then
+        say "Дополнительный порт SSH · $XRAY_SSH_PORT"
+    fi
+    say "Ответы других служб и транзитный трафик могут перестать работать."
+    extra_packages=(nftables util-linux)
+else
+    [[ $VERSION_ID == 24.04 || $VERSION_ID == 24.10 ]] || die "Нужна Ubuntu Desktop 24.04 / 24.10."
+    [[ ! -d $server_tools ]] || die "На этом хосте установлен отдельный серверный режим."
+    systemctl --user show-environment >/dev/null || die "Запусти из пользовательской сессии systemd."
+    extra_packages=(libcap2-bin polkitd)
+fi
+mkdir -p "$cache"
+chmod 700 "$cache"
+if [[ $mode != server ]]; then
+    mkdir -p "$base" "$cfg" "$units" "$HOME/.local/bin"
+    chmod 700 "$base" "$cfg"
+fi
 exec 9>"$cache/installer.lock"
 flock -n 9 || die "Установка уже запущена."
 if [[ $mode == repair ]]; then
@@ -71,7 +130,7 @@ else
     sudo -v
     sudo apt-get update
     sudo apt-get install -y --no-install-recommends git ca-certificates curl unzip \
-        golang-go python3 python3-yaml iproute2 libcap2-bin polkitd
+        golang-go python3 python3-yaml iproute2 "${extra_packages[@]}"
 fi
 
 tmp=$(mktemp -d)
@@ -130,6 +189,9 @@ assets=$src/configs/ubuntu
     /usr/bin/go test -mod=readonly ./... >"$tmp/tests.log" || { cat "$tmp/tests.log"; exit 1; }
     /usr/bin/go build -mod=readonly -trimpath -ldflags="-X main.version=${revision:0:8}" \
         -o "$tmp/ctl" ./cmd/xray-waybar-ctl
+    if [[ $mode == server ]]; then
+        /usr/bin/go build -mod=readonly -trimpath -o "$tmp/pin" ./cmd/xray-server-pin
+    fi
 )
 
 fetch_zip() {
@@ -139,7 +201,7 @@ fetch_zip() {
     test -s "$tmp/$2"
     chmod 700 "$tmp/$2"
 }
-if [[ $mode == install ]]; then
+if [[ $mode != repair ]]; then
     say "Загружаю Xray и tun2socks и проверяю SHA-256"
     fetch_zip https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-64.zip xray \
         70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e xray
@@ -154,6 +216,11 @@ say "Проверяю подписку и резервные каналы"
 staged_ctl() { XRAY_WAYBAR_CONFIG=$tmp/staging.yaml "$tmp/ctl" "$@"; }
 staged_ctl update || die "Не удалось обновить подписку. Рабочие файлы сохранены."
 /usr/bin/python3 -I "$assets/prepare.py" select "$tmp" "$mode"
+if [[ $mode == server ]]; then
+    "$tmp/pin" "$tmp"
+    /bin/bash "$src/configs/ubuntu-server/install" "$tmp"
+    exit 0
+fi
 IFS= read -r server < "$tmp/selected"
 say "Проверяю сервер · $server"
 staged_ctl test "$server" || die "Сервер не прошёл проверку. Рабочие файлы сохранены."

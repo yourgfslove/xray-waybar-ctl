@@ -1,0 +1,27 @@
+#!/bin/bash
+set -eu
+export PATH=/usr/sbin:/usr/bin
+flag=/run/xray-waybar-routing/owned
+if [[ $1 == down ]]; then
+    [[ -f $flag ]] || exit 0
+    ip -4 rule del pref 10665 not fwmark 0x29a lookup 10666 2>/dev/null || true
+    ip -4 rule del pref 10664 lookup main suppress_prefixlength 0 2>/dev/null || true
+    for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+        ip -4 rule del pref 10663 to "$net" lookup main 2>/dev/null || true
+    done
+    ip -4 route del default dev tun0 table 10666 2>/dev/null || true
+    rm -f "$flag"
+    exit 0
+fi
+if ip -4 rule show | grep -Eq '^(10663|10664|10665):|lookup 10666\b'; then exit 1; fi
+[[ -z $(ip -4 route show table 10666 2>/dev/null || true) ]] || exit 1
+for _ in {1..50}; do [[ -e /sys/class/net/tun0 ]] && break; sleep .1; done
+ip link set tun0 up
+ip addr add 198.18.0.1/15 dev tun0
+touch "$flag"
+ip -4 route add default dev tun0 table 10666
+for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+    ip -4 rule add pref 10663 to "$net" lookup main
+done
+ip -4 rule add pref 10664 lookup main suppress_prefixlength 0
+ip -4 rule add pref 10665 not fwmark 0x29a lookup 10666

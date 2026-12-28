@@ -1,0 +1,12 @@
+[Unit]
+Description=Xray Waybar IPv4 tunnel
+After=network.target
+[Service]
+Type=simple
+RuntimeDirectory=xray-waybar-routing
+ExecStartPre=/usr/bin/test ! -e /sys/class/net/tun0
+ExecStart=/usr/local/lib/xray-waybar/tun2socks --device tun://tun0 --proxy socks5://127.0.0.1:1080 --loglevel warn --mtu 1500
+ExecStartPost=/usr/local/lib/xray-waybar/routes up
+ExecStopPost=/usr/local/lib/xray-waybar/routes down
+CapabilityBoundingSet=CAP_NET_ADMIN
+MemoryMax=256M

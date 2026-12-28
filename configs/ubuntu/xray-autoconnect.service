@@ -1,0 +1,17 @@
+[Unit]
+Description=Xray selected VPN server
+PartOf=graphical-session.target
+StartLimitIntervalSec=0
+[Service]
+Type=notify
+NotifyAccess=all
+UMask=0077
+Environment=PATH=/usr/local/bin:/usr/bin:/usr/sbin:/bin
+ExecStart=%h/.local/share/xray-waybar/run
+ExecStopPost=-%h/.local/bin/xray-waybar-ctl disconnect
+Restart=on-failure
+RestartSec=15
+TimeoutStartSec=90
+TimeoutStopSec=20
+[Install]
+WantedBy=graphical-session.target

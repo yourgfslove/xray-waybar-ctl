@@ -14,15 +14,44 @@ CLI на Go, который управляет `xray-core` и отдаёт ст�
 - Печатает JSON для Waybar (`connected` / `disconnected` / `loading` / `error`).
 - Команды переключения: `use <name>`, `use-next`, `use-prev`, `reconnect`, `toggle`.
 
-## Установка
+## Быстрый старт на Ubuntu Desktop
+
+Для Ubuntu 24.04 или 24.10 amd64 с пользовательской сессией systemd и
+`/dev/net/tun` запусти из каталога проекта нужную команду.
+
+```bash
+./install-xray-vless.sh           # новая установка, ввод подписки и выбор сервера
+./install-xray-vless.sh --repair  # обновить клиент с прежней подпиской и сервером
+./install-xray-vless.sh --check   # проверить TUN, SOCKS5 и HTTPS
+```
+
+Для новой установки скрипт запросит sudo, проверит SHA-256 архивов Xray
+и tun2socks и включит автозапуск при входе в GNOME. Через TUN идёт IPv4.
+Локальные сети и IPv6 остаются на обычных маршрутах.
+Сборка использует закреплённый коммит из локального клона или GitHub.
+
+`--repair` проверяет выбранный сервер на отдельном порту, заменяет
+пользовательские файлы и перезапускает активный VPN. Если запуск не удался,
+скрипт восстанавливает эти файлы из `~/.local/share/xray-waybar/backup-*`.
+Версии системных бинарников при ремонте остаются прежними.
+Автозапуск проверяет HTTPS через SOCKS раз в минуту. После трёх неудачных
+проверок подряд systemd перезапускает подключение.
+
+```bash
+systemctl --user status xray-autoconnect.service
+systemctl --user disable --now xray-autoconnect.service
+systemctl --user enable --now xray-autoconnect.service
+```
+
+## Установка вручную
 
 Нужно поставить:
 
-- `xray-core` — основной демон
+- `xray-core` с поддержкой плоских настроек VLESS, VMess и Trojan (проверено на 26.12.22)
 - `waybar` — куда выводится статус
 - `walker` — dmenu-лаунчер для встроенного меню переключения серверов
   (`xray-waybar-ctl menu`)
-- Go ≥ 1.21 — для сборки
+- Go 1.26.2 или новее для сборки, включая автоматическую загрузку toolchain
 - `tun2socks` — только если планируется `system_wide: true`
 
 На Arch это всё в `pacman`/AUR (`yay -S xray waybar walker-bin tun2socks go`).
@@ -92,6 +121,7 @@ xray-waybar-ctl update-geo
 xray-waybar-ctl update      # подтянуть подписку в локальный кэш
 xray-waybar-ctl list        # посмотреть, что в кэше
 xray-waybar-ctl test        # таблица латентностей
+xray-waybar-ctl test DE-2   # проверить один сервер без смены подключения
 xray-waybar-ctl connect     # тест + автоматический выбор + запуск
 xray-waybar-ctl use DE-2    # подключиться к конкретному серверу
 xray-waybar-ctl status      # JSON для Waybar
@@ -125,6 +155,27 @@ xray-waybar-ctl reconnect
 
 Установленный `xray-core` также должен поддерживать XHTTP:
 [описание транспорта в Project X](https://xtls.github.io/en/config/transports/xhttp.html).
+
+### Резервные каналы XHTTP
+
+Если HTTPS-подписка Remnawave выдаёт дополнительный JSON для Happ, можно
+включить `xhttp_failover: true` в `app.yaml` и выполнить
+`xray-waybar-ctl update`. Установщик Ubuntu включает эту опцию для HTTPS
+по умолчанию. При ручной установке она выключена.
+
+Клиент запрашивает JSON с тем же HWID по адресу подписки, сверяет основной
+VLESS/REALITY с исходной ссылкой и добавляет подходящие каналы `proxy-2`,
+`proxy-3`, `proxy-4` и `a` с тем же UUID. Правила, DNS, порты и метки сокетов
+задаёт локальный клиент. При сбое второго запроса он использует совпадающие
+резервы из кэша. Если резервов нет, остаётся исходная ссылка.
+
+Все каналы участвуют в параллельной [проверке Xray](https://xtls.github.io/en/config/observatory.html)
+с интервалом 30 секунд. Для новых соединений [leastPing](https://xtls.github.io/en/config/routing.html)
+выбирает доступный канал с наименьшей задержкой. Пока результатов нет,
+используется TLS-резерв, если он задан. В режиме `direct` проверка отключена.
+Число настроенных каналов видно в столбце `PATHS` команды `list` и в Waybar.
+Для применения изменений выбери сервер ещё раз через `use` или перезапусти
+`xray-autoconnect.service`.
 
 ## System-wide режим (весь трафик через VPN)
 

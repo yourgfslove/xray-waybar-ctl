@@ -1,0 +1,32 @@
+[Unit]
+Description=Xray pinned IPv4 server tunnel
+Requires=xray-waybar-guard.service
+Wants=network-online.target
+After=xray-waybar-guard.service network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=all
+# Reapply after networkd configures links, including when it drops foreign rules.
+ExecStartPre=/usr/local/lib/xray-waybar-server/guard
+ExecStart=/usr/local/lib/xray-waybar-server/run
+KillMode=control-group
+Restart=always
+RestartSec=15
+TimeoutStartSec=90
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_KILL
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+
+[Install]
+WantedBy=multi-user.target

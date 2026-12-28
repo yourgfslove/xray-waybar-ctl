@@ -1,0 +1,27 @@
+# Loaded in one transaction. Other nftables tables stay intact.
+destroy table inet xray_wb
+table inet xray_wb {
+    chain bypass {
+        oifname "lo" accept
+        meta skuid @UID@ ip daddr @IP@ meta l4proto { tcp, udp } th dport @PORT@ accept
+        tcp sport @SSH@ ct direction reply accept
+        @SESSION@
+        meta nfproto ipv4 udp sport 68 udp dport 67 accept
+        meta nfproto ipv6 udp sport 546 udp dport 547 accept
+        icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept
+    }
+
+    chain steer {
+        type route hook output priority mangle; policy accept;
+        jump bypass
+        meta nfproto ipv4 meta mark set 0x29b
+    }
+
+    # Check the final egress after the route lookup, including existing flows.
+    chain lock {
+        type filter hook postrouting priority filter; policy drop;
+        jump bypass
+        meta nfproto ipv4 oifname "xwvpn0" accept
+        counter drop
+    }
+}

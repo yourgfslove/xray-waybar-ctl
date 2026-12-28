@@ -1,0 +1,35 @@
+#!/bin/bash
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+etc=/etc/xray-waybar-server
+tools=/usr/local/lib/xray-waybar-server
+rules=$etc/guard.nft
+
+case ${1:-start} in
+    refresh-ssh)
+        # A new SSH login has its own source port and may use a new sshd port.
+        # Validate before replacing the rules on disk or touching live traffic.
+        candidate=$(mktemp "$etc/.guard.XXXXXXXX")
+        trap 'rm -f -- "$candidate"' EXIT
+        /usr/bin/python3 -I "$tools/render.py" "$etc/xray.json" "$(id -u xray-wb)" "$2" "$3" >"$candidate"
+        nft -c -f "$candidate"
+        mv -fT "$candidate" "$rules"
+        exit 0 ;;
+    remove)
+        # Called only by an explicit administrative disable, never by
+        # ExecStop, a failed health check or an installer error handler.
+        ip -4 rule del pref 10667 fwmark 0x29b lookup 10667 2>/dev/null || true
+        nft destroy table inet xray_wb
+        exit 0 ;;
+    start) ;;
+    *) exit 2 ;;
+esac
+
+nft -f "$rules"
+rule=$(ip -4 -N rule show pref 10667)
+if [[ -z $rule ]]; then
+    ip -4 rule add pref 10667 fwmark 0x29b lookup 10667
+elif [[ $rule != *"from all fwmark 0x29b lookup 10667"* ]]; then
+    echo "IPv4 rule priority 10667 is occupied" >&2
+    exit 1
+fi

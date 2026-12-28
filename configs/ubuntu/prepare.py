@@ -51,10 +51,15 @@ def prepare(work, repair):
     save(work / "staging.yaml", config)
 
 
-def select(work, repair):
+def select(work, repair, pinned=False):
     servers = json.loads((work / "servers.json").read_text())["servers"]
     choices = {}
     for server in servers:
+        if pinned and (server.get("protocol") != "vless"
+                       or server.get("network") not in ("tcp", "xhttp")
+                       or server.get("security") not in ("tls", "reality")
+                       or server.get("allow_insecure")):
+            continue
         name = server.get("name", "")
         if name.strip() and not any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in name):
             choices.setdefault(name, server)
@@ -80,6 +85,11 @@ def select(work, repair):
 if __name__ == "__main__":
     operation, directory, mode = sys.argv[1:]
     try:
-        {"prepare": prepare, "select": select}[operation](Path(directory), mode == "repair")
+        if operation == "select":
+            select(Path(directory), mode == "repair", mode == "server")
+        elif operation == "prepare":
+            prepare(Path(directory), mode == "repair")
+        else:
+            sys.exit("Неизвестная операция.")
     except (OSError, ValueError, TypeError, yaml.YAMLError):
         sys.exit("Проверь app.yaml, кэш подписки и права доступа к файлам.")

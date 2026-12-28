@@ -1,0 +1,16 @@
+[Unit]
+Description=Xray server egress firewall and IPv4 policy routing
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target
+After=local-fs.target nftables.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/xray-waybar-server/guard
+RemainAfterExit=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=sysinit.target

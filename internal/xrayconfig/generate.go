@@ -34,6 +34,8 @@ type Options struct {
 	Rules          *routing.Rules
 	ForceAllDirect bool
 	SOMark         int
+	// ProxyOnly emits exactly one outbound for a pinned, headless server.
+	ProxyOnly bool
 }
 
 // Generate renders a complete xray-core config that routes a local
@@ -92,7 +94,12 @@ func Generate(s server.Server, opts Options) ([]byte, error) {
 		},
 	}
 
-	if !opts.ForceAllDirect && s.Protocol == "vless" && s.Network == "xhttp" && len(s.XHTTPAlternates) > 0 {
+	if opts.ProxyOnly {
+		if opts.Rules != nil || opts.ForceAllDirect || len(s.XHTTPAlternates) != 0 {
+			return nil, fmt.Errorf("xrayconfig: pinned proxy cannot use alternate routes")
+		}
+		out.Outbounds = []Outbound{proxy}
+	} else if !opts.ForceAllDirect && s.Protocol == "vless" && s.Network == "xhttp" && len(s.XHTTPAlternates) > 0 {
 		alternates, err := alternateOutbounds(s, opts.SOMark)
 		if err != nil {
 			return nil, err

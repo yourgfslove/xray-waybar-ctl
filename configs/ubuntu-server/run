@@ -1,0 +1,113 @@
+#!/bin/bash
+# The guard owns the firewall and policy rule across all restarts. Closing
+# tun2socks removes only its nonpersistent link and the route on that link.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+tools=/usr/local/lib/xray-waybar-server
+config=/etc/xray-waybar-server/xray.json
+dev=xwvpn0
+die() { echo "$*" >&2; exit 1; }
+
+guarded() {
+    nft list chain inet xray_wb lock | grep -Eq 'hook postrouting .*policy drop' &&
+    ip -4 -N rule show pref 10667 | grep -Eq '^10667:[[:space:]]+from all fwmark 0x29b lookup 10667([[:space:]]|$)'
+}
+
+listening() {
+    ss -H -ltn 'src 127.0.0.1 and sport = :1080' | grep -q .
+}
+
+healthy() {
+    guarded && listening &&
+    ip -4 -N route get 1.1.1.1 mark 667 | grep -qw "dev $dev"
+}
+
+# Exercise normal IPv4 traffic, including DNS and the TUN sidecar.
+online() {
+    local url code
+    for url in https://www.gstatic.com/generate_204 https://www.cloudflare.com/cdn-cgi/trace; do
+        if code=$(curl -q -4 --noproxy '*' --silent --max-time 8 -o /dev/null \
+                -w '%{response_code}' "$url") && [[ $code == 204 || $code == 200 ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+monitor() {
+    local misses=0
+    healthy || die "TUN, SOCKS or guard check failed"
+    online || { sleep 2; online; } || die "Initial IPv4 HTTPS probe failed"
+    systemd-notify --ready
+    while true; do
+        for _ in {1..4}; do
+            sleep 15
+            healthy || die "TUN, SOCKS or guard check failed"
+        done
+        if online; then
+            misses=0
+        else
+            misses=$((misses + 1))
+            echo "IPv4 HTTPS probe failed ($misses/3)" >&2
+            (( misses < 3 )) || exit 1
+        fi
+    done
+}
+
+(( EUID == 0 )) || die "Run as root"
+if [[ ${1:-} == --check ]]; then
+    healthy || die "TUN, SOCKS or guard check failed"
+    online || die "IPv4 HTTPS probe failed"
+    exit 0
+fi
+(( $# == 0 )) || die "Usage: run [--check]"
+guarded || die "Missing xray_wb firewall or policy rule"
+[[ ! -e /sys/class/net/$dev ]] || die "$dev is already in use"
+[[ -z $(ss -H -ltnu 'sport = :1080') ]] || die "SOCKS port 1080 is already in use"
+
+# Xray must match the dedicated UID in the endpoint exception. It needs no
+# capabilities. Only the supervisor and tun2socks configure the network.
+setpriv --reuid=xray-wb --regid=xray-wb --clear-groups --no-new-privs \
+    --bounding-set=-all --inh-caps=-all --ambient-caps=-all --reset-env \
+    "$tools/xray" run -config "$config" &
+core=$!
+for _ in {1..80}; do
+    listening && break
+    kill -0 "$core" 2>/dev/null || die "Xray exited at startup"
+    sleep .1
+done
+listening || die "SOCKS listener did not start"
+
+setpriv --no-new-privs --bounding-set=-all,+net_admin --inh-caps=-all --ambient-caps=-all \
+    "$tools/tun2socks" --device "tun://$dev" --proxy socks5://127.0.0.1:1080 \
+    --mtu 1400 --loglevel warn &
+sidecar=$!
+for _ in {1..80}; do
+    [[ -e /sys/class/net/$dev ]] && break
+    kill -0 "$sidecar" 2>/dev/null || die "tun2socks exited at startup"
+    sleep .1
+done
+[[ -e /sys/class/net/$dev ]] || die "TUN did not appear"
+# Only this link has an asymmetric return path. Use loose reverse-path
+# filtering here even if the global setting is strict.
+echo 2 > "/proc/sys/net/ipv4/conf/$dev/rp_filter"
+ip addr add 198.18.0.1/32 dev "$dev"
+ip link set "$dev" up
+ip -4 route add default dev "$dev" table 10667
+
+if command -v resolvectl >/dev/null && systemctl is-active --quiet systemd-resolved.service; then
+    # Per-link settings vanish with the TUN. Allow for resolved's link event.
+    for _ in {1..10}; do
+        if resolvectl dns "$dev" 1.1.1.1 9.9.9.9 && resolvectl domain "$dev" '~.'; then
+            break
+        fi
+        sleep .3
+    done
+fi
+
+# systemd stops the whole control group if either process or the monitor
+# exits, even when its exit code is zero. No cleanup ever lifts the guard.
+monitor &
+watch=$!
+wait -n "$core" "$sidecar" "$watch" || true
+die "Tunnel worker exited"

@@ -1,0 +1,51 @@
+#!/bin/bash
+# Called after the unprivileged selector has tested and pinned a channel.
+set -euo pipefail
+umask 077
+work=$1
+assets=$(cd "$(dirname "$0")" && pwd)
+etc=/etc/xray-waybar-server
+tools=/usr/local/lib/xray-waybar-server
+guard=xray-waybar-guard.service
+unit=xray-waybar-server.service
+die() { echo "$*" >&2; exit 1; }
+
+sudo -v
+if sudo test -e "$etc/xray.json"; then
+    die "Канал уже закреплён. Для повторного запуска используй --server --enable."
+fi
+[[ ! -e /sys/class/net/xwvpn0 ]] || die "Интерфейс xwvpn0 занят."
+[[ -z $(ip -4 rule show pref 10667) ]] || die "Приоритет 10667 занят."
+[[ -z $(ip -4 route show table 10667 2>/dev/null || true) ]] || die "Таблица 10667 занята."
+[[ -z $(ss -H -ltnu 'sport = :1080') ]] || die "Порт SOCKS 1080 занят."
+if sudo nft list table inet xray_wb >/dev/null 2>&1; then
+    die "Таблица nftables xray_wb уже существует."
+fi
+if ! id xray-wb >/dev/null 2>&1; then
+    sudo useradd --system --user-group --no-create-home --home-dir /nonexistent \
+        --shell /usr/sbin/nologin xray-wb
+elif [[ $(getent passwd xray-wb | cut -d: -f6-7) != /nonexistent:/usr/sbin/nologin ||
+        $(id -gn xray-wb) != xray-wb ]]; then
+    die "Имя xray-wb занято другой учётной записью."
+fi
+/usr/bin/python3 -I "$assets/render.py" "$work/xray.json" "$(id -u xray-wb)" \
+    "${SSH_CONNECTION:-}" "${XRAY_SSH_PORT:-}" >"$work/guard.nft"
+sudo nft -c -f "$work/guard.nft"
+sudo install -d -m755 "$tools"
+sudo install -d -m750 -g xray-wb "$etc"
+sudo install -m750 -g xray-wb "$work/xray" "$tools/xray"
+sudo install -m700 "$work/tun2socks" "$assets/guard" "$assets/run" "$tools/"
+sudo install -m600 "$assets/render.py" "$assets/guard.nft.in" "$tools/"
+sudo install -m640 -g xray-wb "$work/xray.json" "$etc/"
+sudo install -m600 "$work/guard.nft" "$etc/"
+sudo install -m644 "$assets/$unit" "$assets/$guard" /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo -u xray-wb "$tools/xray" run -test -config "$etc/xray.json" >/dev/null
+echo "Включаю Kill Switch. При обрыве прямой выход останется заблокирован."
+echo "Вернуть обычную сеть вручную — bash install-xray-vless.sh --server --disable"
+sudo systemctl enable "$guard" "$unit"
+sudo systemctl start "$guard"
+if ! sudo systemctl start "$unit"; then
+    die "VPN пока не подключён. Kill Switch остаётся включён. Проверь sudo journalctl -u $unit -n 40"
+fi
+echo "VPN подключён. Закреплён один канал. Проверка — bash install-xray-vless.sh --server --check"
